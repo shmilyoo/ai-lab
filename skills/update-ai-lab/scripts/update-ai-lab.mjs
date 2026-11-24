@@ -19,11 +19,13 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
+// 一律优先 HTTPS：22 端口在部分网络会被屏蔽，或本机没有可用的 SSH 密钥。
+// SSH 仅作为 HTTPS 失败后的后备来源。
 const REPO_HTTPS = 'https://github.com/shmilyoo/ai-lab.git';
 const REPO_SSH = 'git@github.com:shmilyoo/ai-lab.git';
 const MARKETPLACE = 'ai-lab';
 const PLUGIN = 'yy-skills@ai-lab';
-const DSH_PACKAGE = 'github:shmilyoo/ai-lab';
+const DSH_PACKAGE = 'git+https://github.com/shmilyoo/ai-lab.git';
 const DSH_MAC_CLI = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh';
 
 const AGENT_ALIASES = new Map([
@@ -42,7 +44,7 @@ const USAGE = `用法：
 选项：
   --agents <list>       逗号分隔：cc,codex,dsh；默认三者全选，none 表示不更新已知 agent
   --extra <name=path>   额外 agent：名称=skills 目录，可重复
-  --repo <path-or-url>  覆盖仓库来源；默认依次尝试 SSH 和 HTTPS
+  --repo <path-or-url>  覆盖仓库来源；默认优先 HTTPS，失败后尝试 SSH
   --dry-run             只打印命令
   -h, --help            显示帮助
 
@@ -215,13 +217,13 @@ function updateDsh(dryRun) {
 
 function cloneRepo(repoOption, destination, dryRun) {
   if (dryRun) {
-    console.log(`[dry-run] git clone --depth 1 ${repoOption || `${REPO_SSH} (HTTPS fallback)`} ${destination}`);
+    console.log(`[dry-run] git clone --depth 1 ${repoOption || `${REPO_HTTPS} (SSH fallback)`} ${destination}`);
     return;
   }
 
   const candidates = repoOption
     ? [repoOption]
-    : [process.env.AI_LAB_REPO || REPO_SSH, REPO_HTTPS];
+    : [process.env.AI_LAB_REPO || REPO_HTTPS, REPO_SSH];
   const errors = [];
 
   for (const source of candidates.filter(Boolean)) {

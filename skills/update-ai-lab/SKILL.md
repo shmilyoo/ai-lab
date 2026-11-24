@@ -40,7 +40,10 @@ node <this-skill-dir>/scripts/update-ai-lab.mjs --agents <...>
 - Claude Code 和 Codex 使用市场 `ai-lab`、插件 `yy-skills@ai-lab`。
 - DSH 只更新 `~/.dsh/profiles` 中已经安装 `ai-lab` 的 profile。
 - `CLAUDE_BIN`、`CODEX_BIN`、`DSH_BIN` 可覆盖可执行文件路径。
-- `--repo` 可覆盖仓库来源；默认依次尝试 SSH 和 HTTPS GitHub 地址。
+- 获取远端仓库时一律优先 HTTPS（`https://github.com/shmilyoo/ai-lab.git`），仅在 HTTPS 失败后才回退 SSH；部分网络会屏蔽 22 端口，或本机没有可用的 SSH 密钥。
+- DSH 的包来源使用 `git+https://github.com/shmilyoo/ai-lab.git`，不使用 `github:` 简写或 SSH 地址。
+- Claude Code / Codex 的 marketplace 沿用首次添加时记录的来源；若更新因 SSH 失败，提示用户用 HTTPS 地址重新添加 marketplace 后再更新。
+- `--repo` 可覆盖仓库来源；默认优先 HTTPS，失败后尝试 SSH GitHub 地址。
 - `--dry-run` 只打印将执行的命令。
 - 其他 agent 只同步 `skills/<name>/` 目录；不删除目标里额外保留的旧 skill。
 
