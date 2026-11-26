@@ -82,7 +82,7 @@
         "en": "Adds a Test menu row to the left sidebar; opening it shows a test line in the main panel.",
         "zh": "在左侧栏新增「测试菜单」入口，点开后主栏面板显示一句测试文案。"
       },
-      "icon": "https://raw.githubusercontent.com/shmilyoo/ai-lab/147e080e4ca29452567ede3f1108fb8243a52a11/dsh/plugins/menu-example/assets/icon.svg",
+      "icon": "https://raw.githubusercontent.com/shmilyoo/ai-lab/7f0d09026f49ba9f6f2995f593bc3c375b4450d6/dsh/plugins/menu-example/assets/icon.svg",
       "author": "shmilyoo",
       "homepage": "https://github.com/shmilyoo/ai-lab/tree/main/dsh/plugins/menu-example",
       "repository": {
@@ -108,11 +108,11 @@
       "versions": [
         {
           "version": "0.1.0",
-          "publishTimestamp": 1795268704,
+          "publishTimestamp": 1795496620,
           "source": {
             "type": "git",
             "url": "https://github.com/shmilyoo/ai-lab",
-            "commit": "147e080e4ca29452567ede3f1108fb8243a52a11",
+            "commit": "7f0d09026f49ba9f6f2995f593bc3c375b4450d6",
             "path": "dsh/plugins/menu-example"
           },
           "engines": {

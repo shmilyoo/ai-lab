@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spec Handoff"
+  short_description: "沉淀关键决策与业务术语，生成可独立消费的会话交接"
+  default_prompt: "使用 $spec-handoff 冻结已确认的设计，按项目约定更新决策记录与术语，并生成交接产物。"
