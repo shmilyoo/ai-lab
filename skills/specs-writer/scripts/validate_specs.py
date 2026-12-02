@@ -33,6 +33,12 @@ VERIFIER_IDENTITY = re.compile(
 )
 PLACEHOLDERS = {"true", "false", ":", "echo", "echo ok", "exit 0"}
 SEPARATORS = re.compile(r"<br\s*/?>|[,;，；、]")
+DECISION_ID = re.compile(r"(?<![A-Za-z0-9])D\d{2,}(?![A-Za-z0-9])")
+QUESTION_REFERENCE = re.compile(
+    r"(?<![A-Za-z0-9])Q\d+(?![A-Za-z0-9])|问答(?:第\s*)?\d+\s*(?:问|轮|条)?"
+)
+DECISION_TASK = re.compile(r"\bTask\s+(\d+)\b")
+DECISION_GATE = re.compile(r"\bGate\s+([\w.-]+)\b")
 
 
 @dataclass
@@ -80,13 +86,24 @@ class Row:
 
 
 @dataclass
+class Decision:
+    identifier: str
+    text: str
+    category: str
+    consumers: str
+    line: int
+
+
+@dataclass
 class Model:
     directory: Path
     contract: dict
     design: bool
     plan: bool
     progress: bool
+    design_lines: list[str]
     plan_lines: list[str]
+    progress_lines: list[str]
     strategy: str
     headers: list[str] | None
     rows: list[Row]
@@ -131,6 +148,7 @@ def parse_fields(raw: str) -> tuple[dict[str, str], dict[str, list[tuple[str, st
 
 
 def parse_workflow(directory: Path, contract: dict) -> Model:
+    design_lines = _lines(directory / "design.md")
     plan_lines = _lines(directory / "plan.md")
     progress_lines = _lines(directory / "progress.md")
     strategy = _named_section(plan_lines, contract["parallel_section"])
@@ -142,7 +160,8 @@ def parse_workflow(directory: Path, contract: dict) -> Model:
     return Model(
         directory, contract, (directory / "design.md").exists(),
         (directory / "plan.md").exists(), (directory / "progress.md").exists(),
-        plan_lines, strategy, headers, rows, tasks, gates, finals, manuals,
+        design_lines, plan_lines, progress_lines, strategy, headers, rows,
+        tasks, gates, finals, manuals,
         task_blocks, gate_blocks, reviews, markers,
     )
 
@@ -157,6 +176,231 @@ def _named_section(lines: list[str], heading: str) -> str:
         return ""
     end = next((i for i in range(start + 1, len(lines)) if re.match(r"^##\s+", lines[i])), len(lines))
     return "\n".join(lines[start:end])
+
+
+def _heading_title(line: str, level: int) -> str:
+    match = re.fullmatch(rf"#{{{level}}}\s+(.+?)\s*", line)
+    if not match:
+        return ""
+    title = re.sub(r"^\d+(?:\.\d+)*\.?\s*", "", match.group(1))
+    return title.strip()
+
+
+def _heading_level(line: str) -> int:
+    match = re.match(r"^(#{2,3})\s+", line)
+    return len(match.group(1)) if match else 0
+
+
+def _find_heading(
+    lines: list[str], title: str, level: int, start: int = 0, end: int | None = None
+) -> int | None:
+    stop = len(lines) if end is None else end
+    return next(
+        (
+            index
+            for index in range(start, stop)
+            if _heading_title(lines[index], level) == title
+        ),
+        None,
+    )
+
+
+def _section_end(lines: list[str], start: int, level: int) -> int:
+    return next(
+        (
+            index
+            for index in range(start + 1, len(lines))
+            if 0 < _heading_level(lines[index]) <= level
+        ),
+        len(lines),
+    )
+
+
+def _table_rows(
+    lines: list[str],
+    start: int,
+    end: int,
+    headers: list[str],
+    label: str,
+    result: Result,
+    *,
+    required: bool = True,
+) -> list[tuple[int, list[str]]]:
+    header_index = next(
+        (index for index in range(start, end) if lines[index].strip().startswith("|")),
+        None,
+    )
+    if header_index is None:
+        if required:
+            result.error(f"design.md: {label} requires a Markdown table")
+        return []
+    actual_headers = _cells(lines[header_index])
+    if actual_headers != headers:
+        result.error(
+            f"design.md:{header_index + 1}: {label} headers must be exactly: "
+            + " | ".join(headers)
+        )
+        return []
+    rows: list[tuple[int, list[str]]] = []
+    for index in range(header_index + 1, end):
+        line = lines[index]
+        if not line.strip().startswith("|"):
+            if rows:
+                break
+            continue
+        cells = _cells(line)
+        if all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+            continue
+        rows.append((index + 1, cells))
+    return rows
+
+
+def _decision_consumers(
+    value: str, contract: dict
+) -> tuple[set[int], set[str], bool, bool, bool, bool]:
+    tasks = {int(number) for number in DECISION_TASK.findall(value)}
+    gates = set(DECISION_GATE.findall(value))
+    return (
+        tasks,
+        gates,
+        "Final Gate" in value,
+        "Manual Gate" in value,
+        contract["decision_non_goal_marker"] in value,
+        contract["decision_only_marker"] in value,
+    )
+
+
+def _validate_question_references(model: Model, result: Result) -> None:
+    for filename, lines in (
+        ("design.md", model.design_lines),
+        ("plan.md", model.plan_lines),
+        ("progress.md", model.progress_lines),
+    ):
+        for index, line in enumerate(lines, start=1):
+            if QUESTION_REFERENCE.search(line):
+                result.error(
+                    f"{filename}:{index}: final specs must not contain Q or Q&A round references"
+                )
+
+
+def _validate_design(model: Model, result: Result) -> dict[str, Decision]:
+    contract = model.contract
+    lines = model.design_lines
+    _validate_question_references(model, result)
+    section = _find_heading(lines, contract["decision_section"], 2)
+    if section is None:
+        result.error("design.md must contain '## 4. 决策账本'")
+        return {}
+    if lines[section].strip() != contract["decision_heading"]:
+        result.error(
+            "design.md decision ledger must use exactly: " + contract["decision_heading"]
+        )
+    section_end = _section_end(lines, section, 2)
+
+    for title in contract["decision_after_sections"]:
+        if (index := _find_heading(lines, title, 2)) is not None and section < index:
+            result.error(f"决策账本 must follow '## {title}'")
+    for title in contract["decision_before_sections"]:
+        if (index := _find_heading(lines, title, 2)) is not None and section > index:
+            result.error(f"决策账本 must precede '## {title}'")
+
+    final = _find_heading(
+        lines, contract["decision_final_section"], 3, section + 1, section_end
+    )
+    superseded = _find_heading(
+        lines, contract["decision_superseded_section"], 3, section + 1, section_end
+    )
+    if final is None:
+        result.error("design.md: 决策账本 requires '### 最终决定'")
+        return {}
+    if lines[final].strip() != contract["decision_final_heading"]:
+        result.error(
+            "design.md 最终决定 must use exactly: " + contract["decision_final_heading"]
+        )
+    if superseded is None:
+        result.error("design.md: 决策账本 requires '### 被替代决定'")
+    elif lines[superseded].strip() != contract["decision_superseded_heading"]:
+        result.error(
+            "design.md 被替代决定 must use exactly: "
+            + contract["decision_superseded_heading"]
+        )
+
+    final_end = _section_end(lines, final, 3)
+    rows = _table_rows(
+        lines,
+        final + 1,
+        final_end,
+        contract["decision_headers"],
+        "最终决定",
+        result,
+    )
+    if not rows:
+        result.error("design.md: 最终决定 must contain at least one decision")
+
+    decisions: dict[str, Decision] = {}
+    for line_number, cells in rows:
+        if len(cells) != len(contract["decision_headers"]):
+            result.error(
+                f"design.md:{line_number}: 最终决定 row must contain "
+                f"{len(contract['decision_headers'])} cells"
+            )
+            continue
+        identifier, text, category, consumers = cells
+        if not DECISION_ID.fullmatch(identifier):
+            result.error(f"design.md:{line_number}: invalid decision ID '{identifier}'")
+            continue
+        if identifier in decisions:
+            result.error(f"design.md:{line_number}: duplicate decision ID {identifier}")
+            continue
+        if not text or not category or not consumers:
+            result.error(f"design.md:{line_number}: decision {identifier} has an empty field")
+            continue
+        tasks, gates, has_final, has_manual, non_goal, decision_only = _decision_consumers(
+            consumers, contract
+        )
+        if not any((tasks, gates, has_final, has_manual, non_goal, decision_only)):
+            result.error(
+                f"design.md:{line_number}: decision {identifier} has no recognized execution point"
+            )
+        decisions[identifier] = Decision(identifier, text, category, consumers, line_number)
+
+    if decisions and min(int(identifier[1:]) for identifier in decisions) != 1:
+        result.error("design.md: decision IDs must start at D01")
+
+    if superseded is not None:
+        superseded_end = _section_end(lines, superseded, 3)
+        superseded_rows = _table_rows(
+            lines,
+            superseded + 1,
+            superseded_end,
+            contract["superseded_decision_headers"],
+            "被替代决定",
+            result,
+            required=False,
+        )
+        section_text = "\n".join(lines[superseded:superseded_end])
+        if not superseded_rows and contract["decision_none_marker"] not in section_text:
+            result.error("design.md: 被替代决定 must contain a table or '无'")
+        for line_number, cells in superseded_rows:
+            if len(cells) != len(contract["superseded_decision_headers"]):
+                result.error(
+                    f"design.md:{line_number}: 被替代决定 row must contain "
+                    f"{len(contract['superseded_decision_headers'])} cells"
+                )
+                continue
+            previous, final_text, reason = cells
+            final_ids = set(DECISION_ID.findall(final_text))
+            if not previous or not final_ids or not reason:
+                result.error(
+                    f"design.md:{line_number}: superseded decision requires previous, final ID and reason"
+                )
+                continue
+            for identifier in sorted(final_ids - set(decisions)):
+                result.error(
+                    f"design.md:{line_number}: superseded decision references missing {identifier}"
+                )
+
+    return decisions
 
 
 def _schedule(section: str, heading: str) -> tuple[list[str] | None, list[Row]]:
@@ -300,11 +544,13 @@ def validate_model(
     _validate_schedule(model, result)
     if schedule_only:
         return result
+    decisions = _validate_design(model, result)
     if not model.progress:
         result.error("an execution plan must also contain progress.md")
     _validate_headings(model, result)
     _validate_tasks(model, result)
     _validate_gates(model, result)
+    _validate_decision_links(model, decisions, result)
     _validate_order(model, result)
     _validate_evidence(model, result)
     _validate_review(model, require_review_record, result)
@@ -567,6 +813,119 @@ def _validate_gates(model: Model, result: Result) -> None:
         executor = gate.value("执行者")
         if not executor or "Verifier Worker" in executor or "主 Agent" in executor:
             result.error(f"plan.md:{gate.line}: Manual Gate needs a human executor")
+
+
+def _validate_decision_links(
+    model: Model, decisions: dict[str, Decision], result: Result
+) -> None:
+    contract = model.contract
+    task_by_number = {int(task.identifier): task for task in model.tasks}
+    gate_by_id = {gate.identifier: gate for gate in [*model.gates, *model.finals, *model.manuals]}
+
+    for task in model.tasks:
+        raw = task.child("约束", "决策")
+        referenced = set(DECISION_ID.findall(raw))
+        if not referenced:
+            result.error(f"plan.md:{task.line}: Task {task.identifier} must reference at least one Dxx")
+            continue
+        for identifier in sorted(referenced - set(decisions)):
+            result.error(
+                f"plan.md:{task.line}: Task {task.identifier} references missing {identifier}"
+            )
+        for identifier in sorted(referenced & set(decisions)):
+            decision = decisions[identifier]
+            tasks, _, _, _, _, _ = _decision_consumers(decision.consumers, contract)
+            if int(task.identifier) not in tasks:
+                result.error(
+                    f"plan.md:{task.line}: Task {task.identifier} consumes {identifier}, "
+                    "but its execution point does not include this Task"
+                )
+
+    for gate in [*model.gates, *model.finals, *model.manuals]:
+        raw = gate.value("覆盖决定")
+        label = _gate_label(gate.identifier)
+        if gate.kind == "final" and raw.strip() == contract["decision_all_marker"]:
+            continue
+        if raw.strip() == contract["decision_all_marker"]:
+            result.error(f"plan.md:{gate.line}: only Final Gate may use '全部'")
+            continue
+        referenced = set(DECISION_ID.findall(raw))
+        if not referenced:
+            result.error(f"plan.md:{gate.line}: {label} must reference at least one Dxx")
+            continue
+        for identifier in sorted(referenced - set(decisions)):
+            result.error(f"plan.md:{gate.line}: {label} references missing {identifier}")
+
+    for decision in decisions.values():
+        tasks, gates, has_final, has_manual, non_goal, decision_only = _decision_consumers(
+            decision.consumers, contract
+        )
+        if not model.plan:
+            if not (non_goal or decision_only) or any(
+                (tasks, gates, has_final, has_manual)
+            ):
+                result.error(
+                    f"design.md:{decision.line}: decision-only workflow requires "
+                    "'仅决策（无执行计划）' or '非目标（无代码）'"
+                )
+            continue
+        if decision_only:
+            result.error(
+                f"design.md:{decision.line}: execution plan cannot use "
+                "'仅决策（无执行计划）'"
+            )
+        for number in sorted(tasks):
+            task = task_by_number.get(number)
+            if task is None:
+                result.error(
+                    f"design.md:{decision.line}: {decision.identifier} references missing Task {number}"
+                )
+                continue
+            task_refs = set(DECISION_ID.findall(task.child("约束", "决策")))
+            if decision.identifier not in task_refs:
+                result.error(
+                    f"design.md:{decision.line}: {decision.identifier} targets Task {number}, "
+                    "but the Task does not reference it"
+                )
+        for identifier in sorted(gates):
+            gate = gate_by_id.get(identifier)
+            if gate is None:
+                result.error(
+                    f"design.md:{decision.line}: {decision.identifier} references missing Gate {identifier}"
+                )
+                continue
+            gate_refs = set(DECISION_ID.findall(gate.value("覆盖决定")))
+            if decision.identifier not in gate_refs:
+                result.error(
+                    f"design.md:{decision.line}: {decision.identifier} targets Gate {identifier}, "
+                    "but the Gate does not cover it"
+                )
+        if has_final:
+            final = next((gate for gate in model.finals if gate.identifier == "Final Gate"), None)
+            if final is None:
+                result.error(
+                    f"design.md:{decision.line}: {decision.identifier} references missing Final Gate"
+                )
+            elif (
+                final.value("覆盖决定").strip() != contract["decision_all_marker"]
+                and decision.identifier
+                not in set(DECISION_ID.findall(final.value("覆盖决定")))
+            ):
+                result.error(
+                    f"design.md:{decision.line}: {decision.identifier} targets Final Gate, "
+                    "but the Gate does not cover it"
+                )
+        if has_manual:
+            manual = next((gate for gate in model.manuals if gate.identifier == "Manual Gate"), None)
+            if manual is None:
+                result.error(
+                    f"design.md:{decision.line}: {decision.identifier} references missing Manual Gate"
+                )
+            elif decision.identifier not in set(DECISION_ID.findall(manual.value("覆盖决定"))):
+                result.error(
+                    f"design.md:{decision.line}: {decision.identifier} targets Manual Gate, "
+                    "but the Gate does not cover it"
+                )
 
 
 def _gate_fields(gate: Section, required: list[str], result: Result) -> None:

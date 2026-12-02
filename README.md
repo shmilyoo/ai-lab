@@ -47,11 +47,11 @@ DeepSeek Harness。
 
 ## 版本
 
-当前插件版本是 `0.7.0`，由以下三个文件共同定义：
+当前插件版本是 `0.8.0`，由以下三个文件共同定义：
 
 - `package.json`
 - `.claude-plugin/plugin.json`
 - `.claude-plugin/marketplace.json`
 
 发布新版本时三者必须同步修改，`pnpm check` 会校验版本一致性。Git tag 使用
-`yy-skills--v<version>`。
+`yy-skills--v<version>`。各版本变化摘要见 [`CHANGELOG.md`](./CHANGELOG.md)。

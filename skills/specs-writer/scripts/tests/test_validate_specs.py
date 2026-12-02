@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -53,6 +54,7 @@ def single_plan() -> str:
 
         ### 约束
 
+        - 决策：D01
         - 必读：design §1；src/service.ts
         - 写入范围：src/service.ts
         - 禁止修改：其他模块
@@ -74,6 +76,7 @@ def single_plan() -> str:
 
         - 执行者：Verifier Worker F / Context F1
         - 依赖：Task 1
+        - 覆盖决定：全部
         - 收口范围：行为、证据和验证后变更
         - 最终命令：python3 -m unittest
         - 证据：evidence/final.log
@@ -131,6 +134,7 @@ def multi_plan() -> str:
 
         ### 约束
 
+        - 决策：D01
         - 必读：design §2；C1 fixture
         - 写入范围：server/order.ts
         - 禁止修改：web/order.ts
@@ -156,6 +160,7 @@ def multi_plan() -> str:
 
         ### 约束
 
+        - 决策：D02
         - 必读：design §2；C1 fixture
         - 写入范围：web/order.ts
         - 禁止修改：server/order.ts
@@ -181,6 +186,7 @@ def multi_plan() -> str:
 
         ### 约束
 
+        - 决策：D03
         - 必读：progress Task 1、Task 2
         - 写入范围：docs/order.md
         - 禁止修改：server/order.ts；web/order.ts
@@ -202,6 +208,7 @@ def multi_plan() -> str:
 
         - 执行者：Verifier Worker D / Context G1
         - 依赖：Task 2、Task 3
+        - 覆盖决定：D02、D03
         - 新增覆盖：客户端到服务端的 OrderEnvelope 拼接
         - 验证命令：python3 -m unittest tests.integration
         - 证据：evidence/gate-a.log
@@ -211,6 +218,7 @@ def multi_plan() -> str:
 
         - 执行者：Verifier Worker E / Context F1
         - 依赖：Task 1、Task 2、Task 3、Gate A
+        - 覆盖决定：全部
         - 收口范围：全部验收项、证据和验证后变更
         - 最终命令：python3 -m unittest
         - 证据：evidence/final.log
@@ -275,9 +283,52 @@ def progress(*, task_numbers: list[int], include_gate: bool, include_final: bool
     return "\n".join(blocks)
 
 
-def write_workflow(directory: Path, plan: str, progress_text: str) -> None:
+def design_document(plan: str) -> str:
+    task_numbers = [int(number) for number in re.findall(r"^##\s+Task\s+(\d+)\s*:", plan, re.M)]
+    rows = "\n".join(
+        f"        | D{number:02d} | Task {number} implements its agreed behavior | 行为 | Task {number} |"
+        for number in task_numbers
+    )
+    return textwrap.dedent(
+        f"""\
+        # Fixture
+
+        ## 1. 目标
+
+        验证行为。
+
+        ## 2. 非目标
+
+        无。
+
+        ## 3. 现状事实
+
+        当前行为需要调整。
+
+        ## 4. 决策账本
+
+        ### 4.1 最终决定
+
+        | ID | 决定 | 类别 | 执行落点 |
+        |---|---|---|---|
+        {rows}
+
+        ### 4.2 被替代决定
+
+        无
+
+        ## 5. 核心语义与不变量
+
+        按决策执行。
+        """
+    )
+
+
+def write_workflow(
+    directory: Path, plan: str, progress_text: str, *, design: str | None = None
+) -> None:
     (directory / "design.md").write_text(
-        "# Fixture\n\n## 1. 目标\n\n验证行为。\n", encoding="utf-8"
+        design if design is not None else design_document(plan), encoding="utf-8"
     )
     (directory / "plan.md").write_text(plan, encoding="utf-8")
     (directory / "progress.md").write_text(progress_text, encoding="utf-8")
@@ -307,7 +358,36 @@ class ValidatorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             (directory / "design.md").write_text(
-                "# Decision\n\n## 1. 目标\n\n只做决策。\n", encoding="utf-8"
+                textwrap.dedent(
+                    """\
+                    # Decision
+
+                    ## 1. 目标
+
+                    只做决策。
+
+                    ## 2. 非目标
+
+                    本阶段不实施。
+
+                    ## 3. 现状事实
+
+                    尚无实现。
+
+                    ## 4. 决策账本
+
+                    ### 4.1 最终决定
+
+                    | ID | 决定 | 类别 | 执行落点 |
+                    |---|---|---|---|
+                    | D01 | 接口采用版本化路径 | 契约 | 仅决策（无执行计划） |
+
+                    ### 4.2 被替代决定
+
+                    无
+                    """
+                ),
+                encoding="utf-8",
             )
             self.assertEqual([], self.validate(directory, require_review_record=True).errors)
 
@@ -320,6 +400,171 @@ class ValidatorTests(unittest.TestCase):
                 progress(task_numbers=[1, 2, 3], include_gate=True, include_final=True),
             )
             self.assertEqual([], self.validate(directory, require_review_record=True).errors)
+
+    def test_decision_ledger_is_required(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            write_workflow(
+                directory,
+                single_plan(),
+                progress(task_numbers=[1], include_gate=False, include_final=True),
+                design="# Fixture\n\n## 1. 目标\n\n验证行为。\n",
+            )
+            self.assertTrue(
+                any("决策账本" in item for item in self.validate(directory).errors)
+            )
+
+    def test_decision_ledger_precedes_technical_details(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            design = design_document(single_plan()).replace(
+                "## 4. 决策账本", "## 5. 决策账本"
+            ).replace(
+                "## 5. 核心语义与不变量", "## 4. 核心语义与不变量"
+            )
+            write_workflow(
+                directory,
+                single_plan(),
+                progress(task_numbers=[1], include_gate=False, include_final=True),
+                design=design,
+            )
+            self.assertTrue(
+                any("must use exactly: ## 4. 决策账本" in item
+                    for item in self.validate(directory).errors)
+            )
+
+    def test_duplicate_decision_ids_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            design = design_document(single_plan()).replace(
+                "| D01 | Task 1 implements its agreed behavior | 行为 | Task 1 |",
+                "| D01 | Task 1 implements its agreed behavior | 行为 | Task 1 |\n"
+                "| D01 | Duplicate decision | 行为 | 非目标（无代码） |",
+            )
+            write_workflow(
+                directory,
+                single_plan(),
+                progress(task_numbers=[1], include_gate=False, include_final=True),
+                design=design,
+            )
+            self.assertTrue(
+                any("duplicate decision ID D01" in item
+                    for item in self.validate(directory).errors)
+            )
+
+    def test_decision_ids_start_at_d01(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            design = design_document(single_plan()).replace("D01", "D02")
+            plan = single_plan().replace("D01", "D02")
+            write_workflow(
+                directory,
+                plan,
+                progress(task_numbers=[1], include_gate=False, include_final=True),
+                design=design,
+            )
+            self.assertTrue(
+                any("must start at D01" in item
+                    for item in self.validate(directory).errors)
+            )
+
+    def test_question_references_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            design = design_document(single_plan()).replace(
+                "当前行为需要调整。", "当前行为需要调整（来源Q71）。"
+            )
+            write_workflow(
+                directory,
+                single_plan(),
+                progress(task_numbers=[1], include_gate=False, include_final=True),
+                design=design,
+            )
+            self.assertTrue(
+                any("must not contain Q" in item for item in self.validate(directory).errors)
+            )
+
+    def test_superseded_decision_must_reference_existing_final(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            design = design_document(single_plan()).replace(
+                "### 4.2 被替代决定\n\n无",
+                "### 4.2 被替代决定\n\n"
+                "| 原决定 | 最终决定 | 替代原因 |\n"
+                "|---|---|---|\n"
+                "| Old behavior | D99 | Replaced by new behavior |",
+            )
+            write_workflow(
+                directory,
+                single_plan(),
+                progress(task_numbers=[1], include_gate=False, include_final=True),
+                design=design,
+            )
+            self.assertTrue(
+                any("superseded decision references missing D99" in item
+                    for item in self.validate(directory).errors)
+            )
+
+    def test_task_must_match_decision_execution_point(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            design = design_document(single_plan()).replace(
+                "| D01 | Task 1 implements its agreed behavior | 行为 | Task 1 |",
+                "| D01 | Task 1 implements its agreed behavior | 行为 | Task 2 |",
+            )
+            write_workflow(
+                directory,
+                single_plan(),
+                progress(task_numbers=[1], include_gate=False, include_final=True),
+                design=design,
+            )
+            errors = self.validate(directory).errors
+            self.assertTrue(any("references missing Task 2" in item for item in errors))
+            self.assertTrue(any("does not include this Task" in item for item in errors))
+
+    def test_task_requires_decision_reference(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            plan = single_plan().replace("- 决策：D01\n", "")
+            write_workflow(
+                directory,
+                plan,
+                progress(task_numbers=[1], include_gate=False, include_final=True),
+            )
+            self.assertTrue(
+                any("约束 requires '- 决策：'" in item
+                    for item in self.validate(directory).errors)
+            )
+
+    def test_gate_requires_decision_coverage(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            plan = multi_plan().replace("- 覆盖决定：D02、D03\n", "")
+            write_workflow(
+                directory,
+                plan,
+                progress(task_numbers=[1, 2, 3], include_gate=True, include_final=True),
+            )
+            self.assertTrue(
+                any("覆盖决定" in item
+                    for item in self.validate(directory).errors)
+            )
+
+    def test_non_goal_decision_needs_no_task(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            design = design_document(single_plan()).replace(
+                "| D01 | Task 1 implements its agreed behavior | 行为 | Task 1 |",
+                "| D01 | Task 1 implements its agreed behavior | 行为 | Task 1 |\n"
+                "| D02 | APNs remains out of scope | 非目标 | 非目标（无代码） |",
+            )
+            write_workflow(
+                directory,
+                single_plan(),
+                progress(task_numbers=[1], include_gate=False, include_final=True),
+                design=design,
+            )
+            self.assertEqual([], self.validate(directory).errors)
 
     def test_gates_cannot_reuse_verifier_worker(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -604,6 +849,7 @@ class ValidatorTests(unittest.TestCase):
 
                 - 执行者：用户
                 - 依赖：Final Gate `PASSED`
+                - 覆盖决定：D01
                 - [x] 完成产品体验验收
                 """
             )
